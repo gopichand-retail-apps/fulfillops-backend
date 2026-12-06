@@ -10,11 +10,11 @@ This independent repository owns FulfillOps's NestJS / TypeScript API and author
 
 The Vercel configuration belongs to the frontend only. This API has no verified Vercel deployment adapter. In `FULFILLOPS_STORAGE=memory` mode (default), state resets on restart; in `FULFILLOPS_STORAGE=sqlite` mode, warehouse orders, memberships, work lines, append-only audit events, and idempotency replay records persist in a SQLite file configured outside the repository via `FULFILLOPS_DB_FILE`. Do not expose the local simulator beyond loopback or point it at real records.
 
-Use Node **24.15.0**, npm, and the committed package-lock.json. From the full Retail Apps workspace, `./scripts/Start-Apps.ps1 -App FulfillOps` uses the emitted `dist/src/main.js` entry after setup. From this repository alone, build with `npm.cmd run build`, then run `node dist/src/main.js`.
+Use Node **24.15.0**, npm, and the committed package-lock.json. From the full Retail Apps workspace, `./scripts/Start-Apps.ps1 -App FulfillOps` uses the emitted `dist/src/main.js` entry after setup. From this repository alone, build with `npm.cmd run build`, then run `npm.cmd run start:prod` (`node dist/src/main`, executing `dist/src/main.js`).
 
 Health: http://127.0.0.1:5202/api/v1/health. The [API contract](openapi.json) and [canonical architecture](docs/architecture.md) describe the existing routes and trust boundaries. The architecture guide is inside this repository.
 
-Known release gaps: Local synthetic identities only (no external OIDC/SSO provider), single-writer SQLite topology (`busy_timeout = 2000`), and in-memory HTTP session tokens (`HttpOnly` cookie sessions reset across API restarts). Simulated shipping only; `start:prod` still references `dist/main` while `nest build` emits `dist/src/main.js`.
+Known release gaps: Local synthetic identities only (no external OIDC/SSO provider), single-writer SQLite topology (`busy_timeout = 2000`), and in-memory HTTP session tokens (`HttpOnly` cookie sessions reset across API restarts). Simulated shipping only.
 
 NestJS API for the FulfillOps warehouse workflow. This is an independent
 repository from `fulfillops-frontend`; open both in VS Code with
