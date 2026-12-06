@@ -2,32 +2,22 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
-import { apiCorsOptions } from './../src/common/api-cors.config';
-import { ApiExceptionFilter } from './../src/common/api-exception.filter';
-import { requestContextMiddleware } from './../src/common/request-context.middleware';
+import { configureFulfillOpsApp } from './../src/app-setup';
 import { seedSyntheticDatabase } from './../src/fulfillment/data/sqlite-seed';
 
 async function startConfiguredApp(): Promise<INestApplication<App>> {
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
   }).compile();
-  const app = moduleFixture.createNestApplication<INestApplication<App>>();
-  app.setGlobalPrefix('api/v1');
-  app.enableCors(apiCorsOptions);
-  app.use(requestContextMiddleware);
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    }),
-  );
-  app.useGlobalFilters(new ApiExceptionFilter());
+  const app = moduleFixture.createNestApplication<INestApplication<App>>({
+    bodyParser: false,
+  });
+  configureFulfillOpsApp(app);
   await app.init();
   return app;
 }

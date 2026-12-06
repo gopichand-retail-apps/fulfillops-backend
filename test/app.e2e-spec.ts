@@ -1,11 +1,9 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
-import { apiCorsOptions } from './../src/common/api-cors.config';
-import { ApiExceptionFilter } from './../src/common/api-exception.filter';
-import { requestContextMiddleware } from './../src/common/request-context.middleware';
+import { configureFulfillOpsApp } from './../src/app-setup';
 import {
   ExceptionFilterTestController,
   readData,
@@ -25,18 +23,8 @@ describe('FulfillOps API (e2e)', () => {
       controllers: [ExceptionFilterTestController],
     }).compile();
 
-    app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api/v1');
-    app.enableCors(apiCorsOptions);
-    app.use(requestContextMiddleware);
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        forbidNonWhitelisted: true,
-        transform: true,
-      }),
-    );
-    app.useGlobalFilters(new ApiExceptionFilter());
+    app = moduleFixture.createNestApplication({ bodyParser: false });
+    configureFulfillOpsApp(app);
     await app.init();
   });
 
@@ -376,6 +364,80 @@ describe('FulfillOps API warehouse time zone setting (e2e)', () => {
       });
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe('FulfillOps API Host header protection (FUL-R5 e2e)', () => {
+  it('blocks evil.example with 421 HOST_NOT_ALLOWED on health and API routes and allows loopback', async () => {
+    const moduleFixture = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    const app = moduleFixture.createNestApplication<INestApplication<App>>({
+      bodyParser: false,
+    });
+    configureFulfillOpsApp(app, {});
+    await app.init();
+
+    try {
+      for (const host of ['127.0.0.1:5202', 'localhost:5212', '[::1]:5202']) {
+        await request(app.getHttpServer())
+          .get('/api/v1/health')
+          .set('Host', host)
+          .expect(200);
+      }
+
+      for (const route of ['/api/v1/health', '/api/v1/orders']) {
+        const res = await request(app.getHttpServer())
+          .get(route)
+          .set('Host', 'evil.example')
+          .expect(421);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.body).toEqual({ code: 'HOST_NOT_ALLOWED' });
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('allows validated FULFILLOPS_ALLOWED_HOSTS and fails startup on wildcards or malformed values', async () => {
+    const moduleFixture = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    const app = moduleFixture.createNestApplication<INestApplication<App>>({
+      bodyParser: false,
+    });
+    configureFulfillOpsApp(app, {
+      FULFILLOPS_ALLOWED_HOSTS: 'warehouse.local',
+    });
+    await app.init();
+
+    try {
+      await request(app.getHttpServer())
+        .get('/api/v1/health')
+        .set('Host', 'warehouse.local:5202')
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .get('/api/v1/health')
+        .set('Host', 'evil.example')
+        .expect(421);
+    } finally {
+      await app.close();
+    }
+
+    const badModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    const badApp = badModule.createNestApplication<INestApplication<App>>({
+      bodyParser: false,
+    });
+    try {
+      expect(() =>
+        configureFulfillOpsApp(badApp, { FULFILLOPS_ALLOWED_HOSTS: '*' }),
+      ).toThrow('FULFILLOPS_ALLOWED_HOSTS');
+    } finally {
+      await badApp.close();
     }
   });
 });
