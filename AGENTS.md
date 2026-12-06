@@ -1,6 +1,6 @@
 # APP-06 FulfillOps - Agent Instructions
 
-This repository owns the FulfillOps backend. Before changes, read `~/Downloads/PORTFOLIO_COMPLETE_AGENT_PLAYBOOK.md` and `~/Downloads/APP-06_FULFILLOPS.md`; those are the full architecture, UX, security, and delivery requirements.
+This repository owns the FulfillOps backend. Before changes, read `README.md`, `docs/architecture.md`, and `openapi.json`; those document the architecture, security, workflow invariants, and API contract.
 
 ## Mandatory code quality
 - TypeScript strict mode. Avoid `any`, unsafe assertions, unchecked promises, silent error swallowing, and broad lint disables.
