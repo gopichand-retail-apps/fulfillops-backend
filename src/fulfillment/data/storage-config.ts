@@ -10,7 +10,8 @@ export function findBackendRoot(startDir = __dirname): string {
   let current = resolve(startDir);
   for (;;) {
     const manifestPath = resolve(current, 'package.json');
-    if (existsSync(manifestPath)) {
+    const migrationsPath = resolve(current, 'migrations');
+    if (existsSync(manifestPath) && existsSync(migrationsPath)) {
       const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
         name?: unknown;
       };

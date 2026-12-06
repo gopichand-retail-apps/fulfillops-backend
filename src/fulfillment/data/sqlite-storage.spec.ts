@@ -10,7 +10,7 @@ import {
 } from './sqlite-migrations';
 import { SqliteOrderRepository } from './sqlite-order.repository';
 import { seedSyntheticDatabase } from './sqlite-seed';
-import { resolveStorageConfig } from './storage-config';
+import { findBackendRoot, resolveStorageConfig } from './storage-config';
 
 describe('SQLite durable warehouse storage (FUL-01, FUL-02)', () => {
   const tempDirs: string[] = [];
@@ -60,6 +60,25 @@ describe('SQLite durable warehouse storage (FUL-01, FUL-02)', () => {
         FULFILLOPS_DB_FILE: dbFile,
       }),
     ).toEqual({ mode: 'sqlite', dbFile });
+  });
+
+  it('ignores compiled dist/package.json when locating migrations and backend root', () => {
+    const tempDir = makeTempDir('fulfillops-root-');
+    const distLeaf = join(tempDir, 'dist', 'src', 'fulfillment', 'data');
+    mkdirSync(distLeaf, { recursive: true });
+    mkdirSync(join(tempDir, 'migrations'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'package.json'),
+      JSON.stringify({ name: 'fulfillops-backend' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(tempDir, 'dist', 'package.json'),
+      JSON.stringify({ name: 'fulfillops-backend' }),
+      'utf8',
+    );
+
+    expect(findBackendRoot(distLeaf)).toBe(resolve(tempDir));
   });
 
   it('starts empty after 0001_initial.sql, enforces WAL/FK, and refuses newer or invalid schemas', () => {
