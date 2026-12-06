@@ -1,10 +1,4 @@
-import {
-  BadRequestException,
-  Controller,
-  Get,
-  INestApplication,
-  ValidationPipe,
-} from '@nestjs/common';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
@@ -12,88 +6,15 @@ import { AppModule } from './../src/app.module';
 import { apiCorsOptions } from './../src/common/api-cors.config';
 import { ApiExceptionFilter } from './../src/common/api-exception.filter';
 import { requestContextMiddleware } from './../src/common/request-context.middleware';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function readSummary(body: unknown): { openOrders: number; requestId: string } {
-  if (!isRecord(body) || !isRecord(body.data)) {
-    throw new Error('Summary response does not match the API envelope.');
-  }
-  const openOrders = body.data.openOrders;
-  const requestId = body.requestId;
-  if (typeof openOrders !== 'number' || typeof requestId !== 'string') {
-    throw new Error('Summary response fields have invalid types.');
-  }
-  return { openOrders, requestId };
-}
-
-function readErrorCode(body: unknown): string {
-  if (!isRecord(body) || typeof body.code !== 'string') {
-    throw new Error('Error response does not include a code.');
-  }
-  return body.code;
-}
-
-function readData(body: unknown): unknown {
-  if (!isRecord(body) || !Object.hasOwn(body, 'data')) {
-    throw new Error('Response does not include a data field.');
-  }
-  return body.data;
-}
-
-function readDataRecord(body: unknown): Record<string, unknown> {
-  const data = readData(body);
-  if (!isRecord(data)) throw new Error('Response data is not an object.');
-  return data;
-}
-
-function readOrderList(body: unknown): Array<Record<string, unknown>> {
-  const data = readData(body);
-  if (!Array.isArray(data) || !data.every(isRecord)) {
-    throw new Error('Response data is not an order list.');
-  }
-  return data;
-}
-
-function readStringProperty(value: unknown, key: string): string {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Expected an object response.');
-  }
-  const property: unknown = Reflect.get(value, key);
-  if (typeof property !== 'string') {
-    throw new Error(`Expected string response field: ${key}`);
-  }
-  return property;
-}
-
-@Controller('__test')
-class ExceptionFilterTestController {
-  @Get('internal-error')
-  throwInternalError(): never {
-    throw new Error('Private implementation detail');
-  }
-
-  @Get('string-error')
-  throwStringError(): never {
-    throw new BadRequestException('Malformed request.');
-  }
-
-  @Get('details-error')
-  throwDetailsError(): never {
-    throw new BadRequestException({
-      code: 'FIELD_INVALID',
-      message: 'One or more fields are invalid.',
-      details: ['field-a', 42, 'field-b'],
-    });
-  }
-
-  @Get('fallback-error')
-  throwFallbackError(): never {
-    throw new BadRequestException({ details: [] });
-  }
-}
+import {
+  ExceptionFilterTestController,
+  readData,
+  readDataRecord,
+  readErrorCode,
+  readOrderList,
+  readStringProperty,
+  readSummary,
+} from './app-e2e-helpers';
 
 describe('FulfillOps API (e2e)', () => {
   let app: INestApplication<App>;
@@ -119,10 +40,15 @@ describe('FulfillOps API (e2e)', () => {
     await app.init();
   });
 
+  async function loginAgent(profileId = 'picker') {
+    const agent = request.agent(app.getHttpServer());
+    await agent.post('/api/v1/auth/session').send({ profileId }).expect(201);
+    return agent;
+  }
+
   it('returns seeded metrics with a matching request ID', async () => {
-    const response = await request(app.getHttpServer())
-      .get('/api/v1/summary')
-      .expect(200);
+    const agent = await loginAgent();
+    const response = await agent.get('/api/v1/summary').expect(200);
     const summary = readSummary(response.body);
 
     expect(summary.openOrders).toBeGreaterThan(0);
@@ -140,13 +66,14 @@ describe('FulfillOps API (e2e)', () => {
   });
 
   it('accepts a safe request ID and replaces an invalid one', async () => {
-    const accepted = await request(app.getHttpServer())
+    const agent = await loginAgent();
+    const accepted = await agent
       .get('/api/v1/summary')
       .set('x-request-id', 'request-id-0001')
       .expect(200);
     expect(accepted.headers['x-request-id']).toBe('request-id-0001');
 
-    const rejected = await request(app.getHttpServer())
+    const rejected = await agent
       .get('/api/v1/summary')
       .set('x-request-id', 'not a safe request id')
       .expect(200);
@@ -155,9 +82,9 @@ describe('FulfillOps API (e2e)', () => {
     const packageVersion = process.env.npm_package_version;
     try {
       delete process.env.npm_package_version;
-      await request(app.getHttpServer()).get('/api/v1/summary').expect(200);
+      await agent.get('/api/v1/summary').expect(200);
       process.env.npm_package_version = '0.1.0-test';
-      await request(app.getHttpServer()).get('/api/v1/summary').expect(200);
+      await agent.get('/api/v1/summary').expect(200);
     } finally {
       if (packageVersion === undefined) delete process.env.npm_package_version;
       else process.env.npm_package_version = packageVersion;
@@ -200,7 +127,8 @@ describe('FulfillOps API (e2e)', () => {
   });
 
   it('serves bounded order, detail, and return reads', async () => {
-    const list = await request(app.getHttpServer())
+    const agent = await loginAgent();
+    const list = await agent
       .get('/api/v1/orders?status=accepted&q=headphones&limit=10')
       .expect(200);
     const orders = readOrderList(list.body);
@@ -209,37 +137,51 @@ describe('FulfillOps API (e2e)', () => {
     const orderId = orders[0]?.id;
     if (typeof orderId !== 'string')
       throw new Error('Expected seeded order ID.');
-    const detail = await request(app.getHttpServer())
+    const detail = await agent
       .get(`/api/v1/orders/${encodeURIComponent(orderId)}`)
       .expect(200);
     expect(readDataRecord(detail.body).id).toBe(orderId);
     expect(
       readOrderList(
-        (await request(app.getHttpServer()).get('/api/v1/returns').expect(200))
-          .body,
+        (await agent.get('/api/v1/returns').expect(200)).body,
       ).every((order) => order.status === 'returned'),
     ).toBe(true);
 
-    const invalidLimit = await request(app.getHttpServer())
-      .get('/api/v1/orders?limit=51')
-      .expect(400);
+    const invalidLimit = await agent.get('/api/v1/orders?limit=51').expect(400);
     expect(readErrorCode(invalidLimit.body)).toBe('REQUEST_ERROR');
-    const missingOrder = await request(app.getHttpServer())
-      .get('/api/v1/orders/FO-00000')
-      .expect(404);
+    const missingOrder = await agent.get('/api/v1/orders/FO-00000').expect(404);
     expect(readErrorCode(missingOrder.body)).toBe('ORDER_NOT_FOUND');
   });
 
-  it('serves synthetic profiles without exposing role credentials', async () => {
+  it('serves synthetic profiles across two warehouses without exposing role credentials', async () => {
     const response = await request(app.getHttpServer())
       .get('/api/v1/auth/profiles')
       .expect(200);
+    const profiles = readData(response.body) as Array<Record<string, unknown>>;
 
-    expect(readData(response.body)).toEqual([
-      { id: 'picker', role: 'picker' },
-      { id: 'packer', role: 'packer' },
-      { id: 'warehouse_manager', role: 'warehouse_manager' },
+    expect(profiles).toHaveLength(6);
+    expect(profiles.map((p) => p.id)).toEqual([
+      'picker',
+      'packer',
+      'warehouse_manager',
+      'wh09-picker',
+      'wh09-packer',
+      'wh09-warehouse_manager',
     ]);
+    expect(profiles[0]).toMatchObject({
+      id: 'picker',
+      role: 'picker',
+      warehouseId: 'WH-04',
+      warehouseName: 'North DC',
+      timeZone: 'UTC',
+    });
+    expect(profiles[3]).toMatchObject({
+      id: 'wh09-picker',
+      role: 'picker',
+      warehouseId: 'WH-09',
+      warehouseName: 'South DC',
+      timeZone: 'America/New_York',
+    });
   });
 
   it('issues a local session and rejects unknown profile IDs', async () => {
@@ -251,14 +193,22 @@ describe('FulfillOps API (e2e)', () => {
     expect(readDataRecord(issued.body).profile).toEqual({
       id: 'warehouse_manager',
       role: 'warehouse_manager',
+      warehouseId: 'WH-04',
+      warehouseName: 'North DC',
+      timeZone: 'UTC',
     });
     expect(issued.headers['set-cookie'][0]).toContain('HttpOnly');
     expect(issued.headers['set-cookie'][0]).toContain('SameSite=Lax');
 
     await request(app.getHttpServer())
       .post('/api/v1/auth/session')
-      .send({ profileId: 'administrator' })
+      .send({ profileId: '' })
       .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/session')
+      .send({ profileId: 'administrator' })
+      .expect(401);
   });
 
   it('revokes the active session during logout', async () => {
@@ -346,7 +296,8 @@ describe('FulfillOps API (e2e)', () => {
   });
 
   it('allows the isolated Playwright frontend origin', async () => {
-    const response = await request(app.getHttpServer())
+    const agent = await loginAgent();
+    const response = await agent
       .get('/api/v1/summary')
       .set('Origin', 'http://127.0.0.1:5203')
       .expect(200);
@@ -357,7 +308,8 @@ describe('FulfillOps API (e2e)', () => {
   });
 
   it('does not grant CORS access to other portfolio apps', async () => {
-    const response = await request(app.getHttpServer())
+    const agent = await loginAgent();
+    const response = await agent
       .get('/api/v1/summary')
       .set('Origin', 'http://127.0.0.1:5401')
       .expect(200);
@@ -413,9 +365,12 @@ describe('FulfillOps API warehouse time zone setting (e2e)', () => {
     await app.init();
 
     try {
-      const response = await request(app.getHttpServer())
-        .get('/api/v1/summary')
-        .expect(200);
+      const agent = request.agent(app.getHttpServer());
+      await agent
+        .post('/api/v1/auth/session')
+        .send({ profileId: 'picker' })
+        .expect(201);
+      const response = await agent.get('/api/v1/summary').expect(200);
       expect(readData(response.body)).toMatchObject({
         packedToday: expect.any(Number) as number,
       });

@@ -12,7 +12,14 @@ import { ORDER_STATUSES } from '../domain/order';
 
 const queryStatuses = [...ORDER_STATUSES, 'all'];
 
-export class ListOrdersQueryDto {
+export class WarehouseScopeQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  warehouseId?: string;
+}
+
+export class ListOrdersQueryDto extends WarehouseScopeQueryDto {
   @IsOptional()
   @IsIn(queryStatuses)
   status?: string;

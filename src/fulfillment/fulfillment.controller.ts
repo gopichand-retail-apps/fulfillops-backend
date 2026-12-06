@@ -1,6 +1,6 @@
 import {
-  Controller,
   Body,
+  Controller,
   Get,
   Headers,
   Param,
@@ -9,7 +9,10 @@ import {
   Req,
 } from '@nestjs/common';
 import { DemoSessionService } from '../auth/demo-session.service';
-import { ListOrdersQueryDto } from './dto/list-orders-query.dto';
+import {
+  ListOrdersQueryDto,
+  WarehouseScopeQueryDto,
+} from './dto/list-orders-query.dto';
 import { PerformOrderActionDto } from './dto/perform-order-action.dto';
 import { FulfillmentService } from './fulfillment.service';
 
@@ -26,23 +29,39 @@ export class FulfillmentController {
   ) {}
 
   @Get('summary')
-  getSummary(@Req() request: RequestWithId) {
-    return this.success(request, this.fulfillment.getSummary());
+  getSummary(
+    @Req() request: RequestWithId,
+    @Query() query: WarehouseScopeQueryDto,
+  ) {
+    const session = this.sessions.sessionForRequest(request.headers.cookie);
+    return this.success(
+      request,
+      this.fulfillment.getSummary(session, query.warehouseId),
+    );
   }
 
   @Get('orders')
   getOrders(@Req() request: RequestWithId, @Query() query: ListOrdersQueryDto) {
-    return this.success(request, this.fulfillment.listOrders(query));
+    const session = this.sessions.sessionForRequest(request.headers.cookie);
+    return this.success(request, this.fulfillment.listOrders(query, session));
   }
 
   @Get('orders/:id')
   getOrder(@Req() request: RequestWithId, @Param('id') orderId: string) {
-    return this.success(request, this.fulfillment.getOrder(orderId));
+    const session = this.sessions.sessionForRequest(request.headers.cookie);
+    return this.success(request, this.fulfillment.getOrder(orderId, session));
   }
 
   @Get('returns')
-  getReturns(@Req() request: RequestWithId) {
-    return this.success(request, this.fulfillment.getReturns());
+  getReturns(
+    @Req() request: RequestWithId,
+    @Query() query: WarehouseScopeQueryDto,
+  ) {
+    const session = this.sessions.sessionForRequest(request.headers.cookie);
+    return this.success(
+      request,
+      this.fulfillment.getReturns(session, query.warehouseId),
+    );
   }
 
   @Post('orders/:id/actions')
@@ -52,10 +71,12 @@ export class FulfillmentController {
     @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Body() action: PerformOrderActionDto,
   ) {
-    const role = this.sessions.roleForSession(request.headers.cookie);
+    const session = this.sessions.sessionForRequest(request.headers.cookie);
     const result = this.fulfillment.performAction({
       orderId,
-      role,
+      warehouseId: session.warehouseId,
+      memberId: session.memberId,
+      role: session.role,
       idempotencyKey,
       action,
       requestId: request.requestId,

@@ -8,6 +8,14 @@ import {
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import type { SessionActor } from '../auth/demo-session.service';
+import type { OrderRepository } from './data/order.repository';
+import { PRIMARY_WAREHOUSE_ID } from './data/synthetic-profiles';
+import {
+  ALLOWED_ACTION_ROLES,
+  buildActionFingerprint,
+  planOrderTransition,
+} from './domain/action-rules';
 import type {
   DemoRole,
   FulfillmentAction,
@@ -21,28 +29,31 @@ import {
   DEFAULT_WAREHOUSE_TIME_ZONE,
   warehouseDayKey,
 } from './domain/warehouse-day';
-import type { PerformOrderActionDto } from './dto/perform-order-action.dto';
-import type { OrderRepository } from './data/order.repository';
 import type { ListOrdersQueryDto } from './dto/list-orders-query.dto';
+import type { PerformOrderActionDto } from './dto/perform-order-action.dto';
+import { FULFILLMENT_OPTIONS, ORDER_REPOSITORY } from './fulfillment.tokens';
 
-export const ORDER_REPOSITORY = Symbol('ORDER_REPOSITORY');
-export const FULFILLMENT_OPTIONS = Symbol('FULFILLMENT_OPTIONS');
 export type FulfillmentOptions = { timeZone?: string; now?: () => number };
 const idempotencyKeyPattern = /^[A-Za-z0-9._:-]{8,128}$/;
 export const MAX_WORKFLOW_IDEMPOTENCY_ENTRIES = 1_000;
 export type PerformOrderActionCommand = {
   orderId: string;
+  warehouseId?: string;
+  memberId?: string;
   role: string | undefined;
   idempotencyKey: string | undefined;
   action: PerformOrderActionDto;
   requestId: string;
 };
-const allowedRoles: Record<FulfillmentAction, readonly DemoRole[]> = {
-  allocate: ['warehouse_manager'],
-  pick: ['picker'],
-  pack: ['packer'],
-  ship: ['packer', 'warehouse_manager'],
-  return: ['warehouse_manager'],
+
+type ResolvedActionInput = {
+  orderId: string;
+  warehouseId: string;
+  memberId: string;
+  role: DemoRole;
+  key: string;
+  action: PerformOrderActionDto;
+  requestId: string;
 };
 
 function isDemoRole(role: string | undefined): role is DemoRole {
@@ -56,42 +67,70 @@ export class FulfillmentService {
     { fingerprint: string; result: WorkflowResult }
   >();
 
-  private readonly timeZone: string;
+  private readonly explicitTimeZone: string | undefined;
   private readonly now: () => number;
 
   constructor(
     @Inject(ORDER_REPOSITORY) private readonly orders: OrderRepository,
     @Optional() @Inject(FULFILLMENT_OPTIONS) options?: FulfillmentOptions,
   ) {
-    this.timeZone = options?.timeZone ?? DEFAULT_WAREHOUSE_TIME_ZONE;
+    this.explicitTimeZone = options?.timeZone;
     this.now = options?.now ?? Date.now;
   }
 
-  listOrders(query: ListOrdersQueryDto): FulfillmentOrder[] {
+  listOrders(
+    query: ListOrdersQueryDto,
+    actor?: SessionActor,
+  ): FulfillmentOrder[] {
+    const scope = this.resolveScope(actor, query.warehouseId);
     return this.orders.findAll({
+      warehouseId: scope.warehouseId,
       status: query.status,
       query: query.q,
       limit: query.limit ?? 50,
     });
   }
 
-  getOrder(orderId: string): FulfillmentOrder {
-    const order = this.orders.findById(orderId);
-    if (!order)
+  getOrder(orderId: string, actor?: SessionActor): FulfillmentOrder {
+    const scope = this.resolveScope(actor);
+    const order = this.orders.findById(orderId, scope.warehouseId);
+    if (!order) {
       throw new NotFoundException({
         code: 'ORDER_NOT_FOUND',
         message: 'Order not found.',
       });
+    }
     return order;
   }
 
-  getReturns(): FulfillmentOrder[] {
-    return this.orders.findAll({ status: 'returned', limit: 50 });
+  getReturns(
+    actor?: SessionActor,
+    requestedWarehouseId?: string,
+  ): FulfillmentOrder[] {
+    const scope = this.resolveScope(actor, requestedWarehouseId);
+    return this.orders.findAll({
+      warehouseId: scope.warehouseId,
+      status: 'returned',
+      limit: 50,
+    });
   }
 
-  getSummary(): WorkflowSummary {
-    const allOrders = this.orders.findAll({});
+  getSummary(
+    actor?: SessionActor,
+    requestedWarehouseId?: string,
+  ): WorkflowSummary {
+    const scope = this.resolveScope(actor, requestedWarehouseId);
     const now = this.now();
+    const timeZone =
+      this.explicitTimeZone ??
+      this.orders.getWarehouse?.(scope.warehouseId)?.timeZone ??
+      DEFAULT_WAREHOUSE_TIME_ZONE;
+
+    if (this.orders.summarizeWarehouse && !this.explicitTimeZone) {
+      return this.orders.summarizeWarehouse(scope.warehouseId, now, timeZone);
+    }
+
+    const allOrders = this.orders.findAll({ warehouseId: scope.warehouseId });
     const openOrders = allOrders.filter((order) =>
       ['accepted', 'allocated', 'picking', 'picked', 'packed'].includes(
         order.status,
@@ -104,20 +143,24 @@ export class FulfillmentService {
       readyToPick: allOrders.filter(
         (order) => order.status === 'allocated' || order.status === 'picking',
       ).length,
-      packedToday: this.countPackedToday(allOrders, now),
+      packedToday: this.countPackedToday(allOrders, now, timeZone),
       slaAtRisk: openOrders.filter(
         (order) => Date.parse(order.promisedAt) <= atRiskCutoff,
       ).length,
     };
   }
 
-  private countPackedToday(orders: FulfillmentOrder[], now: number): number {
-    const today = warehouseDayKey(now, this.timeZone);
+  private countPackedToday(
+    orders: FulfillmentOrder[],
+    now: number,
+    timeZone: string,
+  ): number {
+    const today = warehouseDayKey(now, timeZone);
     const packageIds = new Set<string>();
     for (const { package: packageInfo } of orders) {
       if (
         packageInfo &&
-        warehouseDayKey(packageInfo.packedAt, this.timeZone) === today
+        warehouseDayKey(packageInfo.packedAt, timeZone) === today
       ) {
         packageIds.add(packageInfo.id);
       }
@@ -128,6 +171,8 @@ export class FulfillmentService {
   performAction(command: PerformOrderActionCommand): WorkflowResult {
     const {
       orderId,
+      warehouseId: suppliedWarehouseId,
+      memberId: suppliedMemberId,
       role: roleHeader,
       idempotencyKey,
       action,
@@ -135,9 +180,77 @@ export class FulfillmentService {
     } = command;
     const role = this.requireRole(roleHeader);
     const key = this.requireIdempotencyKey(idempotencyKey);
-    const fingerprint = this.fingerprint(orderId, role, action);
-    const previous = this.idempotency.get(key);
+    const warehouseId = suppliedWarehouseId ?? PRIMARY_WAREHOUSE_ID;
+    const memberId = suppliedMemberId ?? role;
 
+    const executeAction = this.orders.executeAction?.bind(this.orders);
+    const resolved: ResolvedActionInput = {
+      orderId,
+      warehouseId,
+      memberId,
+      role,
+      key,
+      action,
+      requestId,
+    };
+    if (executeAction) {
+      return this.runTransactionalAction(executeAction, resolved);
+    }
+
+    return this.runFallbackAction(resolved);
+  }
+
+  private runTransactionalAction(
+    executeAction: NonNullable<OrderRepository['executeAction']>,
+    input: ResolvedActionInput,
+  ): WorkflowResult {
+    const { orderId, warehouseId, memberId, role, key, action, requestId } =
+      input;
+    this.logWorkflow(
+      'fulfillops.workflow.started',
+      requestId,
+      action.action,
+      'pending',
+    );
+    try {
+      const result = executeAction({
+        orderId,
+        warehouseId,
+        memberId,
+        role,
+        idempotencyKey: key,
+        action,
+        requestId,
+      });
+      this.logWorkflow(
+        'fulfillops.workflow.completed',
+        requestId,
+        action.action,
+        result.order.status,
+      );
+      return result;
+    } catch (error) {
+      this.logWorkflow(
+        'fulfillops.workflow.failed',
+        requestId,
+        action.action,
+        'error',
+      );
+      throw error;
+    }
+  }
+
+  private runFallbackAction(input: ResolvedActionInput): WorkflowResult {
+    const { orderId, warehouseId, memberId, role, key, action, requestId } =
+      input;
+    const fingerprint = buildActionFingerprint({
+      warehouseId,
+      memberId,
+      orderId,
+      role,
+      action,
+    });
+    const previous = this.idempotency.get(key);
     if (previous) {
       if (previous.fingerprint !== fingerprint) {
         throw new ConflictException({
@@ -149,32 +262,47 @@ export class FulfillmentService {
     }
 
     const order = this.getOrder(orderId);
-    this.requireCurrentVersion(order, action.version);
-    this.requireActionRole(action.action, role);
+    if (order.version !== action.version) {
+      throw new ConflictException({
+        code: 'STALE_ORDER',
+        message: 'This order changed. Refresh it before trying again.',
+      });
+    }
+    if (!ALLOWED_ACTION_ROLES[action.action].includes(role)) {
+      throw new ForbiddenException({
+        code: 'ROLE_NOT_ALLOWED',
+        message:
+          'This action is not available for the selected warehouse role.',
+      });
+    }
+
     this.logWorkflow(
       'fulfillops.workflow.started',
       requestId,
       action.action,
       order.status,
     );
-
-    let message: string;
-    try {
-      message = this.applyAction(order, action);
-    } catch (error) {
-      this.logWorkflow(
-        'fulfillops.workflow.failed',
-        requestId,
-        action.action,
-        order.status,
-      );
-      throw error;
-    }
-
+    const nowIso = new Date(this.now()).toISOString();
+    const plan = planOrderTransition(order, action, nowIso);
+    order.status = plan.nextStatus;
     order.version += 1;
-    order.events.unshift(this.createEvent(action.action, message, role));
+    if (plan.pickedDelta) {
+      const item = order.items.find(
+        (candidate) => candidate.sku === plan.pickedDelta?.sku,
+      );
+      if (item) item.pickedQuantity += plan.pickedDelta.quantity;
+    }
+    if (plan.allocation) order.allocation = plan.allocation;
+    if (plan.package) order.package = plan.package;
+    if (plan.shipment) order.shipment = plan.shipment;
+    if (plan.returnInfo) order.returnInfo = plan.returnInfo;
+    order.events.unshift(this.createEvent(action.action, plan.message, role));
     const savedOrder = this.orders.save(order);
-    const result = { order: savedOrder, message, replayed: false };
+    const result = {
+      order: savedOrder,
+      message: plan.message,
+      replayed: false,
+    };
     this.rememberAction(key, fingerprint, result);
     this.logWorkflow(
       'fulfillops.workflow.completed',
@@ -183,6 +311,35 @@ export class FulfillmentService {
       savedOrder.status,
     );
     return result;
+  }
+
+  private resolveScope(
+    actor?: SessionActor,
+    requestedWarehouseId?: string,
+  ): { warehouseId: string } {
+    if (!actor) {
+      return { warehouseId: requestedWarehouseId ?? PRIMARY_WAREHOUSE_ID };
+    }
+    if (requestedWarehouseId && requestedWarehouseId !== actor.warehouseId) {
+      throw new NotFoundException({
+        code: 'ORDER_NOT_FOUND',
+        message: 'Order not found.',
+      });
+    }
+    if (
+      this.orders.hasActiveMembership &&
+      !this.orders.hasActiveMembership(
+        actor.memberId,
+        actor.warehouseId,
+        actor.role,
+      )
+    ) {
+      throw new NotFoundException({
+        code: 'ORDER_NOT_FOUND',
+        message: 'Order not found.',
+      });
+    }
+    return { warehouseId: actor.warehouseId };
   }
 
   private requireRole(role: string | undefined): DemoRole {
@@ -205,134 +362,6 @@ export class FulfillmentService {
     return key;
   }
 
-  private requireCurrentVersion(
-    order: FulfillmentOrder,
-    version: number,
-  ): void {
-    if (order.version !== version) {
-      throw new ConflictException({
-        code: 'STALE_ORDER',
-        message: 'This order changed. Refresh it before trying again.',
-      });
-    }
-  }
-
-  private requireActionRole(action: FulfillmentAction, role: DemoRole): void {
-    if (!allowedRoles[action].includes(role)) {
-      throw new ForbiddenException({
-        code: 'ROLE_NOT_ALLOWED',
-        message:
-          'This action is not available for the selected warehouse role.',
-      });
-    }
-  }
-
-  private applyAction(
-    order: FulfillmentOrder,
-    action: PerformOrderActionDto,
-  ): string {
-    switch (action.action) {
-      case 'allocate':
-        return this.allocate(order);
-      case 'pick':
-        return this.pick(order, action);
-      case 'pack':
-        return this.pack(order);
-      case 'ship':
-        return this.ship(order);
-      case 'return':
-        return this.recordReturn(order, action);
-    }
-  }
-
-  private allocate(order: FulfillmentOrder): string {
-    if (order.status !== 'accepted')
-      this.invalidTransition('Only accepted orders can be allocated.');
-    order.status = 'allocated';
-    order.allocation = {
-      reference: `AL-${order.orderNumber.slice(-5)}`,
-      allocatedAt: new Date().toISOString(),
-    };
-    return 'Inventory allocated to this order.';
-  }
-
-  private pick(order: FulfillmentOrder, action: PerformOrderActionDto): string {
-    if (order.status !== 'allocated' && order.status !== 'picking') {
-      this.invalidTransition('Allocate the order before picking.');
-    }
-    if (!action.sku || !action.quantity) {
-      throw new BadRequestException({
-        code: 'PICK_DETAILS_REQUIRED',
-        message: 'Choose a SKU and quantity.',
-      });
-    }
-    const item = order.items.find((candidate) => candidate.sku === action.sku);
-    if (!item)
-      throw new BadRequestException({
-        code: 'SKU_NOT_IN_ORDER',
-        message: 'SKU is not on this order.',
-      });
-    if (item.pickedQuantity + action.quantity > item.orderedQuantity) {
-      this.invalidTransition(
-        'Picked quantity cannot exceed the ordered quantity.',
-      );
-    }
-
-    item.pickedQuantity += action.quantity;
-    const allPicked = order.items.every(
-      (candidate) => candidate.pickedQuantity === candidate.orderedQuantity,
-    );
-    order.status = allPicked ? 'picked' : 'picking';
-    return `Picked ${action.quantity} unit${action.quantity === 1 ? '' : 's'} of ${item.name}.`;
-  }
-
-  private pack(order: FulfillmentOrder): string {
-    if (order.status !== 'picked')
-      this.invalidTransition('Complete every pick before packing.');
-    order.status = 'packed';
-    order.package = {
-      id: `PKG-${order.orderNumber.slice(-5)}-01`,
-      packedAt: new Date().toISOString(),
-    };
-    return 'Package sealed and ready for shipment.';
-  }
-
-  private ship(order: FulfillmentOrder): string {
-    if (order.status !== 'packed')
-      this.invalidTransition('Pack the order before shipping.');
-    order.status = 'shipped';
-    order.shipment = {
-      carrier: 'ParcelPilot',
-      trackingNumber: `SIM-${order.orderNumber.slice(-5)}-${order.version + 1}`,
-      shippedAt: new Date().toISOString(),
-    };
-    return 'Simulated shipment created with ParcelPilot.';
-  }
-
-  private recordReturn(
-    order: FulfillmentOrder,
-    action: PerformOrderActionDto,
-  ): string {
-    if (order.status !== 'shipped')
-      this.invalidTransition('Only shipped orders can be returned.');
-    if (!action.reason) {
-      throw new BadRequestException({
-        code: 'RETURN_REASON_REQUIRED',
-        message: 'Choose a return reason.',
-      });
-    }
-    order.status = 'returned';
-    order.returnInfo = {
-      reason: action.reason,
-      createdAt: new Date().toISOString(),
-    };
-    return `Return recorded: ${action.reason.replaceAll('_', ' ')}.`;
-  }
-
-  private invalidTransition(message: string): never {
-    throw new ConflictException({ code: 'INVALID_TRANSITION', message });
-  }
-
   private createEvent(
     action: FulfillmentAction,
     label: string,
@@ -344,22 +373,6 @@ export class FulfillmentService {
       at: new Date().toISOString(),
       actorRole,
     };
-  }
-
-  private fingerprint(
-    orderId: string,
-    role: DemoRole,
-    action: PerformOrderActionDto,
-  ): string {
-    return JSON.stringify({
-      orderId,
-      role,
-      action: action.action,
-      sku: action.sku,
-      quantity: action.quantity,
-      reason: action.reason,
-      version: action.version,
-    });
   }
 
   private rememberAction(
@@ -380,7 +393,7 @@ export class FulfillmentService {
     eventName: string,
     requestId: string,
     action: FulfillmentAction,
-    status: FulfillmentOrder['status'],
+    status: string,
   ): void {
     process.stdout.write(
       `${JSON.stringify({

@@ -1,30 +1,41 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
-import { DEMO_ROLES } from '../fulfillment/domain/order';
-import type { DemoRole } from '../fulfillment/domain/order';
+import type { OrderRepository } from '../fulfillment/data/order.repository';
+import { createSyntheticMemberships } from '../fulfillment/data/synthetic-profiles';
+import type {
+  DemoRole,
+  WarehouseMembershipProfile,
+} from '../fulfillment/domain/order';
+import { ORDER_REPOSITORY } from '../fulfillment/fulfillment.tokens';
 
 export const DEMO_SESSION_COOKIE = 'fulfillops_session';
 export const DEMO_SESSION_TTL_SECONDS = 8 * 60 * 60;
 export const MAX_DEMO_SESSIONS = 1_000;
 
 export type DemoProfile = {
-  id: DemoRole;
+  id: string;
+  role: DemoRole;
+  warehouseId: string;
+  warehouseName: string;
+  timeZone: string;
+};
+
+export type SessionActor = {
+  memberId: string;
+  warehouseId: string;
   role: DemoRole;
 };
 
-type DemoSession = {
-  role: DemoRole;
+type DemoSession = SessionActor & {
   expiresAt: number;
 };
 
-const demoProfiles: readonly DemoProfile[] = DEMO_ROLES.map((role) => ({
-  id: role,
-  role,
-}));
 const tokenPattern = /^[a-f0-9]{64}$/;
 
 function hashToken(token: string): string {
@@ -41,13 +52,33 @@ function readCookie(cookieHeader: string | undefined): string | undefined {
   return cookie && tokenPattern.test(cookie) ? cookie : undefined;
 }
 
+function toDemoProfile(profile: WarehouseMembershipProfile): DemoProfile {
+  return {
+    id: profile.id,
+    role: profile.role,
+    warehouseId: profile.warehouseId,
+    warehouseName: profile.warehouseName,
+    timeZone: profile.timeZone,
+  };
+}
+
 @Injectable()
 export class DemoSessionService {
   private readonly sessions = new Map<string, DemoSession>();
+  private readonly fallbackProfiles = createSyntheticMemberships();
+
+  constructor(
+    @Optional()
+    @Inject(ORDER_REPOSITORY)
+    private readonly orders?: OrderRepository,
+  ) {}
 
   listProfiles(): DemoProfile[] {
     this.requireLocalEnvironment();
-    return demoProfiles.map((profile) => ({ ...profile }));
+    const active = this.orders?.listActiveProfiles
+      ? this.orders.listActiveProfiles()
+      : this.fallbackProfiles;
+    return active.map(toDemoProfile);
   }
 
   createSession(
@@ -55,10 +86,11 @@ export class DemoSessionService {
     cookieHeader?: string,
   ): { profile: DemoProfile; token: string } {
     this.requireLocalEnvironment();
-    const profile = demoProfiles.find(
-      (candidate) => candidate.id === profileId,
-    );
-    if (!profile) {
+    const found = this.orders?.findActiveProfile
+      ? this.orders.findActiveProfile(profileId)
+      : this.fallbackProfiles.find((candidate) => candidate.id === profileId);
+
+    if (!found) {
       throw new UnauthorizedException({
         code: 'DEMO_PROFILE_INVALID',
         message: 'Select an available warehouse profile.',
@@ -76,13 +108,15 @@ export class DemoSessionService {
 
     const token = randomBytes(32).toString('hex');
     this.sessions.set(hashToken(token), {
-      role: profile.role,
+      memberId: found.memberId,
+      warehouseId: found.warehouseId,
+      role: found.role,
       expiresAt: Date.now() + DEMO_SESSION_TTL_SECONDS * 1000,
     });
-    return { profile: { ...profile }, token };
+    return { profile: toDemoProfile(found), token };
   }
 
-  roleForSession(cookieHeader?: string): DemoRole {
+  sessionForRequest(cookieHeader?: string): SessionActor {
     const token = readCookie(cookieHeader);
     if (!token) this.requireSession();
 
@@ -92,7 +126,15 @@ export class DemoSessionService {
       this.sessions.delete(sessionKey);
       this.requireSession();
     }
-    return session.role;
+    return {
+      memberId: session.memberId,
+      warehouseId: session.warehouseId,
+      role: session.role,
+    };
+  }
+
+  roleForSession(cookieHeader?: string): DemoRole {
+    return this.sessionForRequest(cookieHeader).role;
   }
 
   revoke(cookieHeader?: string): void {
