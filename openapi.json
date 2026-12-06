@@ -3,7 +3,7 @@
   "info": {
     "title": "FulfillOps API",
     "version": "0.1.0",
-    "description": "Loopback-only warehouse fulfillment API using synthetic orders and in-memory state."
+    "description": "Loopback-only warehouse fulfillment API using synthetic orders, per-warehouse memberships, Host header validation, and selectable memory or SQLite storage."
   },
   "servers": [
     {
@@ -30,7 +30,8 @@
                 "schema": { "$ref": "#/components/schemas/HealthResponse" }
               }
             }
-          }
+          },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -72,7 +73,8 @@
                 }
               }
             }
-          }
+          },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -80,7 +82,7 @@
       "get": {
         "tags": ["Profiles"],
         "operationId": "listSyntheticProfiles",
-        "description": "Development and test only. Does not provide real authentication.",
+        "description": "Development and test only. Lists active synthetic warehouse memberships without credentials.",
         "responses": {
           "200": {
             "description": "Available synthetic warehouse profiles.",
@@ -90,7 +92,8 @@
               }
             }
           },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -98,7 +101,7 @@
       "post": {
         "tags": ["Profiles"],
         "operationId": "createSyntheticSession",
-        "description": "Development and test only. The profile ID is validated by the API; the opaque session is held in memory and expires after eight hours.",
+        "description": "Development and test only. The profile ID is validated against active warehouse memberships; the opaque session is held in memory and expires after eight hours.",
         "requestBody": {
           "required": true,
           "content": {
@@ -124,7 +127,8 @@
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -141,7 +145,8 @@
                 "schema": { "$ref": "#/components/schemas/LogoutResponse" }
               }
             }
-          }
+          },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -149,15 +154,20 @@
       "get": {
         "tags": ["Orders"],
         "operationId": "getWorkflowSummary",
+        "security": [{ "sessionCookie": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/WarehouseId" }],
         "responses": {
           "200": {
-            "description": "Current seeded warehouse summary.",
+            "description": "Current warehouse summary scoped to the authenticated session's warehouse.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/SummaryResponse" }
               }
             }
-          }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -165,7 +175,9 @@
       "get": {
         "tags": ["Orders"],
         "operationId": "listOrders",
+        "security": [{ "sessionCookie": [] }],
         "parameters": [
+          { "$ref": "#/components/parameters/WarehouseId" },
           {
             "name": "status",
             "in": "query",
@@ -194,14 +206,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Orders matching the bounded filters.",
+            "description": "Orders in the session warehouse matching the bounded filters.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/OrderListResponse" }
               }
             }
           },
-          "400": { "$ref": "#/components/responses/BadRequest" }
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -209,17 +224,20 @@
       "get": {
         "tags": ["Orders"],
         "operationId": "getOrder",
+        "security": [{ "sessionCookie": [] }],
         "parameters": [{ "$ref": "#/components/parameters/OrderId" }],
         "responses": {
           "200": {
-            "description": "One seeded order.",
+            "description": "One order in the authenticated session's warehouse.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/OrderResponse" }
               }
             }
           },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -227,15 +245,20 @@
       "get": {
         "tags": ["Returns"],
         "operationId": "listReturns",
+        "security": [{ "sessionCookie": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/WarehouseId" }],
         "responses": {
           "200": {
-            "description": "Orders in returned state.",
+            "description": "Orders in returned state in the authenticated session's warehouse.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/OrderListResponse" }
               }
             }
-          }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     },
@@ -279,7 +302,8 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "421": { "$ref": "#/components/responses/HostNotAllowed" }
         }
       }
     }
@@ -299,6 +323,13 @@
         "in": "path",
         "required": true,
         "schema": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "WarehouseId": {
+        "name": "warehouseId",
+        "in": "query",
+        "required": false,
+        "schema": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": "Optional warehouse scope check; requests outside the active session warehouse return 404."
       }
     },
     "schemas": {
@@ -308,10 +339,18 @@
       },
       "DemoProfile": {
         "type": "object",
-        "required": ["id", "role"],
+        "required": ["id", "role", "warehouseId", "warehouseName", "timeZone"],
         "properties": {
-          "id": { "$ref": "#/components/schemas/DemoRole" },
-          "role": { "$ref": "#/components/schemas/DemoRole" }
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "role": { "$ref": "#/components/schemas/DemoRole" },
+          "warehouseId": { "type": "string", "minLength": 1 },
+          "warehouseName": { "type": "string", "minLength": 1 },
+          "timeZone": { "type": "string", "minLength": 1 }
         },
         "additionalProperties": false
       },
@@ -384,6 +423,9 @@
         ],
         "properties": {
           "id": { "type": "string" },
+          "warehouseId": { "type": "string" },
+          "businessId": { "type": "string" },
+          "sourceOrderRef": { "type": "string" },
           "orderNumber": { "type": "string" },
           "status": { "$ref": "#/components/schemas/OrderStatus" },
           "priority": {
@@ -470,7 +512,7 @@
           "packedToday": {
             "type": "integer",
             "minimum": 0,
-            "description": "Distinct packages first packed on today's date in the warehouse time zone (WAREHOUSE_TIME_ZONE, default UTC), across all orders."
+            "description": "Distinct packages first packed on today's date in the active warehouse's configured IANA time zone (default WAREHOUSE_TIME_ZONE or UTC)."
           },
           "slaAtRisk": { "type": "integer", "minimum": 0 }
         }
@@ -479,7 +521,12 @@
         "type": "object",
         "required": ["profileId"],
         "properties": {
-          "profileId": { "$ref": "#/components/schemas/DemoRole" }
+          "profileId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]+$"
+          }
         },
         "additionalProperties": false
       },
@@ -643,6 +690,14 @@
           "requestId": { "type": "string" },
           "details": { "type": "array", "items": { "type": "string" } }
         }
+      },
+      "HostError": {
+        "type": "object",
+        "required": ["code"],
+        "properties": {
+          "code": { "const": "HOST_NOT_ALLOWED" }
+        },
+        "additionalProperties": false
       }
     },
     "responses": {
@@ -683,6 +738,19 @@
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/ApiError" }
+          }
+        }
+      },
+      "HostNotAllowed": {
+        "description": "Request Host header is not allowed.",
+        "headers": {
+          "Cache-Control": {
+            "schema": { "type": "string", "const": "no-store" }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/HostError" }
           }
         }
       }
