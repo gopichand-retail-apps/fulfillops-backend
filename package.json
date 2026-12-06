@@ -8,7 +8,7 @@
   "scripts": {
     "build": "nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/validate-openapi.mjs\" \"openapi.json\" \"package.json\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/validate-openapi.mjs\" \"scripts/seed-synthetic.mjs\" \"scripts/backup-sqlite.mjs\" \"scripts/restore-check.mjs\" \"scripts/sqlite-cli-loader.mjs\" \"openapi.json\" \"package.json\"",
     "start": "nest start",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
@@ -19,6 +19,9 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "coverage:check": "node scripts/check-coverage.mjs",
+    "seed:synthetic": "node scripts/seed-synthetic.mjs",
+    "db:backup": "node scripts/backup-sqlite.mjs",
+    "db:restore-check": "node scripts/restore-check.mjs",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json"
   },

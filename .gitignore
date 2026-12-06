@@ -7,6 +7,9 @@ coverage/
 !.env.example
 *.war
 .DS_Store
+*.db
+*.db-wal
+*.db-shm
 
 # Local deployment metadata and private environment overrides
 .vercel/

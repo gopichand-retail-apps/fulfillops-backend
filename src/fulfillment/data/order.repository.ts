@@ -1,292 +1,180 @@
-import type { FulfillmentOrder, OrderStatus } from '../domain/order';
+import {
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  ALLOWED_ACTION_ROLES,
+  buildActionFingerprint,
+  planOrderTransition,
+} from '../domain/action-rules';
+import type {
+  DemoRole,
+  FulfillmentOrder,
+  IntakeOrderInput,
+  IntakeOrderResult,
+  WarehouseInfo,
+  WarehouseMembershipProfile,
+  WorkflowResult,
+  WorkflowSummary,
+} from '../domain/order';
+import {
+  DEFAULT_WAREHOUSE_TIME_ZONE,
+  warehouseDayKey,
+} from '../domain/warehouse-day';
+import type { PerformOrderActionDto } from '../dto/perform-order-action.dto';
+import {
+  createSeedOrders,
+  createSyntheticMemberships,
+  createSyntheticWarehouses,
+  PRIMARY_WAREHOUSE_ID,
+  SYNTHETIC_BUSINESS_ID,
+} from './synthetic-fixtures';
 
 export type OrderSearch = {
+  warehouseId?: string;
   status?: string;
   query?: string;
   limit?: number;
 };
 
-export interface OrderRepository {
-  findAll(search: OrderSearch): FulfillmentOrder[];
-  findById(orderId: string): FulfillmentOrder | undefined;
-  save(order: FulfillmentOrder): FulfillmentOrder;
-}
-
-function dateOffset(minutes: number): string {
-  return new Date(Date.now() + minutes * 60_000).toISOString();
-}
-
-function createEvents(status: OrderStatus): FulfillmentOrder['events'] {
-  const labels: Record<OrderStatus, string> = {
-    accepted: 'Order accepted',
-    allocated: 'Inventory allocated',
-    picking: 'Picking started',
-    picked: 'Pick complete',
-    packed: 'Package sealed',
-    shipped: 'Shipment simulated',
-    returned: 'Return recorded',
-  };
-  const progression: OrderStatus[] = [
-    'accepted',
-    'allocated',
-    'picking',
-    'picked',
-    'packed',
-    'shipped',
-    'returned',
-  ];
-  const endIndex = progression.indexOf(status);
-
-  return progression.slice(0, endIndex + 1).map((event, index) => ({
-    event: `fulfillment.${event}`,
-    label: labels[event],
-    at: dateOffset(-55 + index * 8),
-    actorRole: index === 0 ? 'system' : 'warehouse_manager',
-  }));
-}
-
-type SeedOrderInput = {
-  orderNumber: string;
-  status: OrderStatus;
-  priority: FulfillmentOrder['priority'];
-  promisedInMinutes: number;
-  items: FulfillmentOrder['items'];
-  zone: string;
-  channel?: FulfillmentOrder['channel'];
+export type ExecuteOrderActionCommand = {
+  orderId: string;
+  warehouseId: string;
+  memberId: string;
+  role: DemoRole;
+  idempotencyKey: string;
+  action: PerformOrderActionDto;
+  requestId: string;
 };
 
-function createSeedOrder(input: SeedOrderInput): FulfillmentOrder {
-  const {
-    orderNumber,
-    status,
-    priority,
-    promisedInMinutes,
-    items,
-    zone,
-    channel = 'direct',
-  } = input;
-  const stageIndex = [
-    'accepted',
-    'allocated',
-    'picking',
-    'picked',
-    'packed',
-    'shipped',
-    'returned',
-  ].indexOf(status);
-  const hasAllocation = stageIndex >= 1;
-  const hasPackage = stageIndex >= 4;
-  const hasShipment = stageIndex >= 5;
-  const isReturned = status === 'returned';
-  const reference = `AL-${orderNumber.slice(-5)}`;
-
-  return {
-    id: orderNumber,
-    orderNumber,
-    status,
-    priority,
-    channel,
-    zone,
-    promisedAt: dateOffset(promisedInMinutes),
-    createdAt: dateOffset(-55),
-    items,
-    allocation: hasAllocation
-      ? { reference, allocatedAt: dateOffset(-38) }
-      : null,
-    package: hasPackage
-      ? { id: `PKG-${orderNumber.slice(-5)}-01`, packedAt: dateOffset(-12) }
-      : null,
-    shipment: hasShipment
-      ? {
-          carrier: 'ParcelPilot',
-          trackingNumber: `SIM-${orderNumber.slice(-5)}-01`,
-          shippedAt: dateOffset(-5),
-        }
-      : null,
-    returnInfo: isReturned
-      ? { reason: 'wrong_item', createdAt: dateOffset(-2) }
-      : null,
-    events: createEvents(status),
-    version: 1,
-  };
+export interface OrderRepository {
+  findAll(search: OrderSearch): FulfillmentOrder[];
+  findById(orderId: string, warehouseId?: string): FulfillmentOrder | undefined;
+  save(order: FulfillmentOrder): FulfillmentOrder;
+  listActiveProfiles?(): WarehouseMembershipProfile[];
+  findActiveProfile?(profileId: string): WarehouseMembershipProfile | undefined;
+  getWarehouse?(warehouseId: string): WarehouseInfo | undefined;
+  hasActiveMembership?(
+    memberId: string,
+    warehouseId: string,
+    role: DemoRole,
+  ): boolean;
+  summarizeWarehouse?(
+    warehouseId: string,
+    nowMs: number,
+    fallbackTimeZone: string,
+  ): WorkflowSummary;
+  intakeOrder?(input: IntakeOrderInput): IntakeOrderResult;
+  executeAction?(command: ExecuteOrderActionCommand): WorkflowResult;
 }
 
-function seedOrders(): FulfillmentOrder[] {
-  return [
-    createSeedOrder({
-      orderNumber: 'FO-48291',
-      status: 'accepted',
-      priority: 'expedite',
-      promisedInMinutes: 28,
-      items: [
-        {
-          sku: 'AUR-220',
-          name: 'Studio headphones',
-          location: 'A-03-14',
-          orderedQuantity: 2,
-          pickedQuantity: 0,
-        },
-        {
-          sku: 'CAB-118',
-          name: 'Braided USB-C cable',
-          location: 'A-03-18',
-          orderedQuantity: 1,
-          pickedQuantity: 0,
-        },
-      ],
-      zone: 'A-03',
-    }),
-    createSeedOrder({
-      orderNumber: 'FO-48277',
-      status: 'allocated',
-      priority: 'high',
-      promisedInMinutes: 76,
-      items: [
-        {
-          sku: 'LMP-406',
-          name: 'Task lamp, graphite',
-          location: 'C-11-02',
-          orderedQuantity: 1,
-          pickedQuantity: 0,
-        },
-        {
-          sku: 'ORG-044',
-          name: 'Desk organizer',
-          location: 'C-11-08',
-          orderedQuantity: 2,
-          pickedQuantity: 0,
-        },
-      ],
-      zone: 'C-11',
-      channel: 'marketplace',
-    }),
-    createSeedOrder({
-      orderNumber: 'FO-48262',
-      status: 'picking',
-      priority: 'expedite',
-      promisedInMinutes: 14,
-      items: [
-        {
-          sku: 'MUG-008',
-          name: 'Thermal travel mug',
-          location: 'B-05-07',
-          orderedQuantity: 2,
-          pickedQuantity: 1,
-        },
-        {
-          sku: 'BOT-214',
-          name: 'Insulated bottle',
-          location: 'B-05-10',
-          orderedQuantity: 1,
-          pickedQuantity: 0,
-        },
-      ],
-      zone: 'B-05',
-    }),
-    createSeedOrder({
-      orderNumber: 'FO-48249',
-      status: 'picked',
-      priority: 'standard',
-      promisedInMinutes: 124,
-      items: [
-        {
-          sku: 'PLN-031',
-          name: 'Weekly planner',
-          location: 'D-02-04',
-          orderedQuantity: 1,
-          pickedQuantity: 1,
-        },
-        {
-          sku: 'PEN-672',
-          name: 'Fountain pen set',
-          location: 'D-02-09',
-          orderedQuantity: 1,
-          pickedQuantity: 1,
-        },
-      ],
-      zone: 'D-02',
-    }),
-    createSeedOrder({
-      orderNumber: 'FO-48214',
-      status: 'packed',
-      priority: 'high',
-      promisedInMinutes: 52,
-      items: [
-        {
-          sku: 'BLN-511',
-          name: 'Wool blend throw',
-          location: 'E-08-03',
-          orderedQuantity: 1,
-          pickedQuantity: 1,
-        },
-      ],
-      zone: 'E-08',
-      channel: 'marketplace',
-    }),
-    createSeedOrder({
-      orderNumber: 'FO-48198',
-      status: 'shipped',
-      priority: 'standard',
-      promisedInMinutes: -22,
-      items: [
-        {
-          sku: 'TRV-090',
-          name: 'Carry-on packing cubes',
-          location: 'F-01-05',
-          orderedQuantity: 1,
-          pickedQuantity: 1,
-        },
-      ],
-      zone: 'F-01',
-    }),
-    createSeedOrder({
-      orderNumber: 'FO-48186',
-      status: 'returned',
-      priority: 'standard',
-      promisedInMinutes: -88,
-      items: [
-        {
-          sku: 'ORG-044',
-          name: 'Desk organizer',
-          location: 'C-11-08',
-          orderedQuantity: 1,
-          pickedQuantity: 1,
-        },
-      ],
-      zone: 'C-11',
-      channel: 'store_transfer',
-    }),
-    createSeedOrder({
-      orderNumber: 'FO-48175',
-      status: 'accepted',
-      priority: 'high',
-      promisedInMinutes: 168,
-      items: [
-        {
-          sku: 'KET-301',
-          name: 'Electric kettle, matte',
-          location: 'G-04-12',
-          orderedQuantity: 1,
-          pickedQuantity: 0,
-        },
-      ],
-      zone: 'G-04',
-    }),
-  ];
-}
+export const MAX_MEMORY_REPLAY_ENTRIES = 1_000;
 
 export class InMemoryOrderRepository implements OrderRepository {
   private readonly orders: Map<string, FulfillmentOrder>;
+  private readonly warehouses: Map<string, WarehouseInfo>;
+  private readonly memberships: Array<
+    WarehouseMembershipProfile & { revokedAt: string | null }
+  >;
+  private readonly replays = new Map<
+    string,
+    { fingerprint: string; result: WorkflowResult }
+  >();
+  private readonly now: () => number;
 
-  constructor(initialOrders: FulfillmentOrder[] = seedOrders()) {
+  constructor(
+    initialOrders: FulfillmentOrder[] = createSeedOrders(),
+    options?: { defaultTimeZone?: string; now?: () => number },
+  ) {
+    const defaultTimeZone =
+      options?.defaultTimeZone ?? DEFAULT_WAREHOUSE_TIME_ZONE;
+    this.now = options?.now ?? Date.now;
+    this.warehouses = new Map(
+      createSyntheticWarehouses(defaultTimeZone).map((warehouse) => [
+        warehouse.id,
+        { ...warehouse },
+      ]),
+    );
+    this.memberships = createSyntheticMemberships(defaultTimeZone).map(
+      (profile) => ({ ...profile, revokedAt: null }),
+    );
     this.orders = new Map(
-      initialOrders.map((order) => [order.id, structuredClone(order)]),
+      initialOrders.map((order) => {
+        const clone = structuredClone(order);
+        clone.warehouseId ??= PRIMARY_WAREHOUSE_ID;
+        clone.businessId ??= SYNTHETIC_BUSINESS_ID;
+        clone.sourceOrderRef ??= clone.orderNumber;
+        return [clone.id, clone];
+      }),
     );
   }
 
+  listActiveProfiles(): WarehouseMembershipProfile[] {
+    return this.memberships
+      .filter((entry) => entry.revokedAt === null)
+      .map((entry) => ({
+        id: entry.id,
+        memberId: entry.memberId,
+        role: entry.role,
+        warehouseId: entry.warehouseId,
+        warehouseName: entry.warehouseName,
+        timeZone: entry.timeZone,
+        displayName: entry.displayName,
+      }));
+  }
+
+  findActiveProfile(profileId: string): WarehouseMembershipProfile | undefined {
+    const found = this.memberships.find(
+      (entry) => entry.id === profileId && entry.revokedAt === null,
+    );
+    if (!found) return undefined;
+    return {
+      id: found.id,
+      memberId: found.memberId,
+      role: found.role,
+      warehouseId: found.warehouseId,
+      warehouseName: found.warehouseName,
+      timeZone: found.timeZone,
+      displayName: found.displayName,
+    };
+  }
+
+  getWarehouse(warehouseId: string): WarehouseInfo | undefined {
+    const warehouse = this.warehouses.get(warehouseId);
+    return warehouse ? { ...warehouse } : undefined;
+  }
+
+  hasActiveMembership(
+    memberId: string,
+    warehouseId: string,
+    role: DemoRole,
+  ): boolean {
+    return this.memberships.some(
+      (entry) =>
+        entry.memberId === memberId &&
+        entry.warehouseId === warehouseId &&
+        entry.role === role &&
+        entry.revokedAt === null,
+    );
+  }
+
+  revokeMembership(memberId: string, warehouseId: string): void {
+    const timestamp = new Date(this.now()).toISOString();
+    for (const entry of this.memberships) {
+      if (entry.memberId === memberId && entry.warehouseId === warehouseId) {
+        entry.revokedAt = timestamp;
+      }
+    }
+  }
+
   findAll(search: OrderSearch): FulfillmentOrder[] {
+    const warehouseId = search.warehouseId ?? PRIMARY_WAREHOUSE_ID;
     const normalizedQuery = search.query?.trim().toLowerCase();
     return [...this.orders.values()]
+      .filter(
+        (order) => (order.warehouseId ?? PRIMARY_WAREHOUSE_ID) === warehouseId,
+      )
       .filter(
         (order) =>
           !search.status ||
@@ -310,14 +198,205 @@ export class InMemoryOrderRepository implements OrderRepository {
       .map((order) => structuredClone(order));
   }
 
-  findById(orderId: string): FulfillmentOrder | undefined {
+  findById(
+    orderId: string,
+    warehouseId?: string,
+  ): FulfillmentOrder | undefined {
     const order = this.orders.get(orderId);
-    return order ? structuredClone(order) : undefined;
+    if (!order) return undefined;
+    if (
+      warehouseId &&
+      (order.warehouseId ?? PRIMARY_WAREHOUSE_ID) !== warehouseId
+    ) {
+      return undefined;
+    }
+    return structuredClone(order);
   }
 
   save(order: FulfillmentOrder): FulfillmentOrder {
     const savedOrder = structuredClone(order);
+    savedOrder.warehouseId ??= PRIMARY_WAREHOUSE_ID;
     this.orders.set(order.id, savedOrder);
     return structuredClone(savedOrder);
+  }
+
+  summarizeWarehouse(
+    warehouseId: string,
+    nowMs: number,
+    fallbackTimeZone: string,
+  ): WorkflowSummary {
+    const allOrders = this.findAll({ warehouseId });
+    const timeZone =
+      this.getWarehouse(warehouseId)?.timeZone ?? fallbackTimeZone;
+    const openOrders = allOrders.filter((order) =>
+      ['accepted', 'allocated', 'picking', 'picked', 'packed'].includes(
+        order.status,
+      ),
+    );
+    const atRiskCutoff = nowMs + 60 * 60_000;
+    const today = warehouseDayKey(nowMs, timeZone);
+    const packageIds = new Set<string>();
+    for (const { package: packageInfo } of allOrders) {
+      if (
+        packageInfo &&
+        warehouseDayKey(packageInfo.packedAt, timeZone) === today
+      ) {
+        packageIds.add(packageInfo.id);
+      }
+    }
+
+    return {
+      openOrders: openOrders.length,
+      readyToPick: allOrders.filter(
+        (order) => order.status === 'allocated' || order.status === 'picking',
+      ).length,
+      packedToday: packageIds.size,
+      slaAtRisk: openOrders.filter(
+        (order) => Date.parse(order.promisedAt) <= atRiskCutoff,
+      ).length,
+    };
+  }
+
+  intakeOrder(input: IntakeOrderInput): IntakeOrderResult {
+    const existing = [...this.orders.values()].find(
+      (candidate) =>
+        (candidate.businessId ?? SYNTHETIC_BUSINESS_ID) === input.businessId &&
+        (candidate.warehouseId ?? PRIMARY_WAREHOUSE_ID) === input.warehouseId &&
+        (candidate.sourceOrderRef ?? candidate.orderNumber) ===
+          input.sourceOrderRef,
+    );
+    if (existing) {
+      return { order: structuredClone(existing), created: false };
+    }
+
+    const order: FulfillmentOrder = {
+      id: input.id,
+      warehouseId: input.warehouseId,
+      businessId: input.businessId,
+      sourceOrderRef: input.sourceOrderRef,
+      orderNumber: input.orderNumber,
+      status: input.status ?? 'accepted',
+      priority: input.priority,
+      channel: input.channel,
+      zone: input.zone,
+      promisedAt: input.promisedAt,
+      createdAt: input.createdAt,
+      items: input.items.map((item) => ({
+        ...item,
+        pickedQuantity: item.pickedQuantity ?? 0,
+      })),
+      allocation: input.allocation ? { ...input.allocation } : null,
+      package: input.package ? { ...input.package } : null,
+      shipment: input.shipment ? { ...input.shipment } : null,
+      returnInfo: input.returnInfo ? { ...input.returnInfo } : null,
+      events: input.events
+        ? input.events.map(({ event, label, at, actorRole }) => ({
+            event,
+            label,
+            at,
+            actorRole,
+          }))
+        : [
+            {
+              event: `fulfillment.${input.status ?? 'accepted'}`,
+              label: 'Order accepted',
+              at: input.createdAt,
+              actorRole: 'system',
+            },
+          ],
+      version: 1,
+    };
+    this.orders.set(order.id, structuredClone(order));
+    return { order: structuredClone(order), created: true };
+  }
+
+  executeAction(command: ExecuteOrderActionCommand): WorkflowResult {
+    const { orderId, warehouseId, memberId, role, idempotencyKey, action } =
+      command;
+    if (!this.hasActiveMembership(memberId, warehouseId, role)) {
+      throw new NotFoundException({
+        code: 'ORDER_NOT_FOUND',
+        message: 'Order not found.',
+      });
+    }
+
+    const fingerprint = buildActionFingerprint({
+      warehouseId,
+      memberId,
+      orderId,
+      role,
+      action,
+    });
+    const replayKey = `${warehouseId}:${memberId}:${idempotencyKey}`;
+    const existingReplay = this.replays.get(replayKey);
+    if (existingReplay) {
+      if (existingReplay.fingerprint !== fingerprint) {
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_KEY_REUSED',
+          message: 'Use a new idempotency key for a different action.',
+        });
+      }
+      return { ...structuredClone(existingReplay.result), replayed: true };
+    }
+
+    const order = this.findById(orderId, warehouseId);
+    if (!order) {
+      throw new NotFoundException({
+        code: 'ORDER_NOT_FOUND',
+        message: 'Order not found.',
+      });
+    }
+    if (order.version !== action.version) {
+      throw new ConflictException({
+        code: 'STALE_ORDER',
+        message: 'This order changed. Refresh it before trying again.',
+      });
+    }
+    if (!ALLOWED_ACTION_ROLES[action.action].includes(role)) {
+      throw new ForbiddenException({
+        code: 'ROLE_NOT_ALLOWED',
+        message:
+          'This action is not available for the selected warehouse role.',
+      });
+    }
+
+    const nowIso = new Date(this.now()).toISOString();
+    const plan = planOrderTransition(order, action, nowIso);
+    order.status = plan.nextStatus;
+    order.version += 1;
+    if (plan.pickedDelta) {
+      const item = order.items.find(
+        (candidate) => candidate.sku === plan.pickedDelta?.sku,
+      );
+      if (item) item.pickedQuantity += plan.pickedDelta.quantity;
+    }
+    if (plan.allocation) order.allocation = plan.allocation;
+    if (plan.package) order.package = plan.package;
+    if (plan.shipment) order.shipment = plan.shipment;
+    if (plan.returnInfo) order.returnInfo = plan.returnInfo;
+    order.events.unshift({
+      event: `fulfillment.${action.action}`,
+      label: plan.message,
+      at: nowIso,
+      actorRole: role,
+    });
+
+    const saved = this.save(order);
+    const result: WorkflowResult = {
+      order: saved,
+      message: plan.message,
+      replayed: false,
+    };
+    if (this.replays.size >= MAX_MEMORY_REPLAY_ENTRIES) {
+      for (const oldest of this.replays.keys()) {
+        this.replays.delete(oldest);
+        break;
+      }
+    }
+    this.replays.set(replayKey, {
+      fingerprint,
+      result: structuredClone(result),
+    });
+    return result;
   }
 }

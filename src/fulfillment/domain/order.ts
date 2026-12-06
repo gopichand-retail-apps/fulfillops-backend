@@ -32,6 +32,22 @@ export const RETURN_REASONS = [
 
 export type ReturnReason = (typeof RETURN_REASONS)[number];
 
+export type WarehouseInfo = {
+  id: string;
+  name: string;
+  timeZone: string;
+};
+
+export type WarehouseMembershipProfile = {
+  id: string;
+  memberId: string;
+  role: DemoRole;
+  warehouseId: string;
+  warehouseName: string;
+  timeZone: string;
+  displayName: string;
+};
+
 export type OrderItem = {
   sku: string;
   name: string;
@@ -65,6 +81,9 @@ export type ReturnInfo = {
 
 export type FulfillmentOrder = {
   id: string;
+  warehouseId?: string;
+  businessId?: string;
+  sourceOrderRef?: string;
   orderNumber: string;
   status: OrderStatus;
   priority: 'expedite' | 'high' | 'standard';
@@ -79,6 +98,45 @@ export type FulfillmentOrder = {
   returnInfo: ReturnInfo | null;
   events: OrderEvent[];
   version: number;
+};
+
+export type IntakeOrderItemInput = {
+  sku: string;
+  name: string;
+  location: string;
+  orderedQuantity: number;
+  pickedQuantity?: number;
+};
+
+export type IntakeOrderEventInput = OrderEvent & {
+  actorMemberId?: string | null;
+  requestId?: string;
+};
+
+export type IntakeOrderInput = {
+  id: string;
+  warehouseId: string;
+  businessId: string;
+  sourceOrderRef: string;
+  orderNumber: string;
+  status?: OrderStatus;
+  priority: FulfillmentOrder['priority'];
+  channel: FulfillmentOrder['channel'];
+  zone: string;
+  promisedAt: string;
+  createdAt: string;
+  items: IntakeOrderItemInput[];
+  allocation?: { reference: string; allocatedAt: string } | null;
+  package?: PackageInfo | null;
+  shipment?: ShipmentInfo | null;
+  returnInfo?: ReturnInfo | null;
+  events?: IntakeOrderEventInput[];
+  requestId?: string;
+};
+
+export type IntakeOrderResult = {
+  order: FulfillmentOrder;
+  created: boolean;
 };
 
 export type WorkflowSummary = {
