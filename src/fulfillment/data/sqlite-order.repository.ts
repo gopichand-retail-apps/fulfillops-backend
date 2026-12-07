@@ -20,36 +20,26 @@ import type {
   WorkflowResult,
   WorkflowSummary,
 } from '../domain/order';
-import { warehouseDayKey } from '../domain/warehouse-day';
 import type {
   ExecuteOrderActionCommand,
   OrderRepository,
   OrderSearch,
 } from './order.repository';
 import { openAndMigrateSqliteDatabase } from './sqlite-migrations';
-import { hydrateOrders } from './sqlite-order-hydration';
-import type { OrderRow } from './sqlite-order-hydration';
+import {
+  findActiveProfileFromDb,
+  findOrderByIdInDb,
+  getWarehouseFromDb,
+  hasActiveMembershipInDb,
+  listActiveProfilesFromDb,
+  queryOrdersFromDb,
+  summarizeWarehouseInDb,
+} from './sqlite-order-queries';
 import {
   applyOrderUpdateInTx,
   insertOrderGraph,
   insertTransitionArtifactsInTx,
 } from './sqlite-order-writers';
-
-type ProfileRow = {
-  id: string;
-  memberId: string;
-  role: DemoRole;
-  warehouseId: string;
-  warehouseName: string;
-  timeZone: string;
-  displayName: string;
-};
-
-type SummaryAggregateRow = {
-  openOrders: number | null;
-  readyToPick: number | null;
-  slaAtRisk: number | null;
-};
 
 export class SqliteOrderRepository implements OrderRepository, OnModuleDestroy {
   private readonly db: DatabaseSync;
@@ -77,43 +67,15 @@ export class SqliteOrderRepository implements OrderRepository, OnModuleDestroy {
   }
 
   listActiveProfiles(): WarehouseMembershipProfile[] {
-    return this.db
-      .prepare(
-        `SELECT wm.member_id AS id, wm.member_id AS memberId, wm.role AS role,
-                wm.warehouse_id AS warehouseId, w.name AS warehouseName,
-                w.time_zone AS timeZone, m.display_name AS displayName
-         FROM warehouse_memberships wm
-         JOIN members m ON m.id = wm.member_id
-         JOIN warehouses w ON w.id = wm.warehouse_id
-         WHERE wm.revoked_at IS NULL
-         ORDER BY CASE wm.warehouse_id WHEN 'WH-04' THEN 0 ELSE 1 END,
-                  wm.warehouse_id ASC,
-                  CASE wm.role WHEN 'picker' THEN 0 WHEN 'packer' THEN 1 ELSE 2 END`,
-      )
-      .all() as ProfileRow[];
+    return listActiveProfilesFromDb(this.db);
   }
 
   findActiveProfile(profileId: string): WarehouseMembershipProfile | undefined {
-    return this.db
-      .prepare(
-        `SELECT wm.member_id AS id, wm.member_id AS memberId, wm.role AS role,
-                wm.warehouse_id AS warehouseId, w.name AS warehouseName,
-                w.time_zone AS timeZone, m.display_name AS displayName
-         FROM warehouse_memberships wm
-         JOIN members m ON m.id = wm.member_id
-         JOIN warehouses w ON w.id = wm.warehouse_id
-         WHERE wm.member_id = ? AND wm.revoked_at IS NULL
-         LIMIT 1`,
-      )
-      .get(profileId) as ProfileRow | undefined;
+    return findActiveProfileFromDb(this.db, profileId);
   }
 
   getWarehouse(warehouseId: string): WarehouseInfo | undefined {
-    return this.db
-      .prepare(
-        'SELECT id, name, time_zone AS timeZone FROM warehouses WHERE id = ?',
-      )
-      .get(warehouseId) as WarehouseInfo | undefined;
+    return getWarehouseFromDb(this.db, warehouseId);
   }
 
   hasActiveMembership(
@@ -121,74 +83,18 @@ export class SqliteOrderRepository implements OrderRepository, OnModuleDestroy {
     warehouseId: string,
     role: DemoRole,
   ): boolean {
-    const row = this.db
-      .prepare(
-        `SELECT 1 AS active FROM warehouse_memberships
-         WHERE member_id = ? AND warehouse_id = ? AND role = ? AND revoked_at IS NULL
-         LIMIT 1`,
-      )
-      .get(memberId, warehouseId, role) as { active: number } | undefined;
-    return row !== undefined;
+    return hasActiveMembershipInDb(this.db, memberId, warehouseId, role);
   }
 
   findAll(search: OrderSearch): FulfillmentOrder[] {
-    const warehouseId = search.warehouseId ?? 'WH-04';
-    const clauses: string[] = ['wo.warehouse_id = ?'];
-    const params: Array<string | number> = [warehouseId];
-
-    if (search.status && search.status !== 'all') {
-      clauses.push('wo.status = ?');
-      params.push(search.status);
-    }
-
-    const normalizedQuery = search.query?.trim().toLowerCase();
-    if (normalizedQuery) {
-      const pattern = `%${normalizedQuery}%`;
-      clauses.push(
-        `(lower(wo.order_number) LIKE ? OR lower(wo.channel) LIKE ? OR lower(wo.zone) LIKE ?
-          OR EXISTS (
-            SELECT 1 FROM work_lines wl
-            WHERE wl.order_id = wo.id AND (lower(wl.sku) LIKE ? OR lower(wl.name) LIKE ?)
-          ))`,
-      );
-      params.push(pattern, pattern, pattern, pattern, pattern);
-    }
-
-    const limitSql = search.limit !== undefined ? 'LIMIT ?' : '';
-    if (search.limit !== undefined) {
-      params.push(search.limit);
-    }
-
-    const rows = this.db
-      .prepare(
-        `SELECT wo.id, wo.warehouse_id, wo.business_id, wo.source_order_ref,
-                wo.order_number, wo.status, wo.priority, wo.channel, wo.zone,
-                wo.promised_at, wo.created_at, wo.version
-         FROM work_orders wo
-         WHERE ${clauses.join(' AND ')}
-         ORDER BY wo.promised_at ASC ${limitSql}`,
-      )
-      .all(...params) as OrderRow[];
-
-    return hydrateOrders(this.db, rows);
+    return queryOrdersFromDb(this.db, search);
   }
 
   findById(
     orderId: string,
     warehouseId?: string,
   ): FulfillmentOrder | undefined {
-    const baseSql = `SELECT id, warehouse_id, business_id, source_order_ref,
-      order_number, status, priority, channel, zone, promised_at, created_at, version
-      FROM work_orders`;
-    const row = warehouseId
-      ? (this.db
-          .prepare(`${baseSql} WHERE id = ? AND warehouse_id = ?`)
-          .get(orderId, warehouseId) as OrderRow | undefined)
-      : (this.db.prepare(`${baseSql} WHERE id = ?`).get(orderId) as
-          OrderRow | undefined);
-
-    if (!row) return undefined;
-    return hydrateOrders(this.db, [row])[0];
+    return findOrderByIdInDb(this.db, orderId, warehouseId);
   }
 
   save(order: FulfillmentOrder): FulfillmentOrder {
@@ -207,51 +113,12 @@ export class SqliteOrderRepository implements OrderRepository, OnModuleDestroy {
     nowMs: number,
     fallbackTimeZone: string,
   ): WorkflowSummary {
-    const timeZone =
-      this.getWarehouse(warehouseId)?.timeZone ?? fallbackTimeZone;
-    const atRiskCutoff = new Date(nowMs + 60 * 60_000).toISOString();
-    const counts = this.db
-      .prepare(
-        `SELECT
-           COALESCE(SUM(CASE WHEN status IN
-             ('accepted','allocated','picking','picked','packed') THEN 1 ELSE 0 END), 0) AS openOrders,
-           COALESCE(SUM(CASE WHEN status IN ('allocated','picking') THEN 1 ELSE 0 END), 0) AS readyToPick,
-           COALESCE(SUM(CASE WHEN status IN
-             ('accepted','allocated','picking','picked','packed')
-             AND promised_at <= ? THEN 1 ELSE 0 END), 0) AS slaAtRisk
-         FROM work_orders
-         WHERE warehouse_id = ?`,
-      )
-      .get(atRiskCutoff, warehouseId) as SummaryAggregateRow;
-
-    const windowStart = new Date(nowMs - 36 * 60 * 60_000).toISOString();
-    const windowEnd = new Date(nowMs + 36 * 60 * 60_000).toISOString();
-    const today = warehouseDayKey(nowMs, timeZone);
-    const packageRows = this.db
-      .prepare(
-        `SELECT DISTINCT p.id AS packageId, p.packed_at AS packedAt
-         FROM packages p
-         JOIN work_orders wo ON wo.id = p.order_id
-         WHERE wo.warehouse_id = ? AND p.packed_at >= ? AND p.packed_at <= ?`,
-      )
-      .all(warehouseId, windowStart, windowEnd) as Array<{
-      packageId: string;
-      packedAt: string;
-    }>;
-
-    const packedIds = new Set<string>();
-    for (const row of packageRows) {
-      if (warehouseDayKey(row.packedAt, timeZone) === today) {
-        packedIds.add(row.packageId);
-      }
-    }
-
-    return {
-      openOrders: counts.openOrders ?? 0,
-      readyToPick: counts.readyToPick ?? 0,
-      packedToday: packedIds.size,
-      slaAtRisk: counts.slaAtRisk ?? 0,
-    };
+    return summarizeWarehouseInDb(
+      this.db,
+      warehouseId,
+      nowMs,
+      fallbackTimeZone,
+    );
   }
 
   intakeOrder(input: IntakeOrderInput): IntakeOrderResult {

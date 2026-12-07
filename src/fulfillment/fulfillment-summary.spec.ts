@@ -1,4 +1,5 @@
 import { InMemoryOrderRepository } from './data/order.repository';
+import type { OrderRepository } from './data/order.repository';
 import type { FulfillmentOrder, OrderStatus } from './domain/order';
 import { FulfillmentService } from './fulfillment.service';
 
@@ -163,5 +164,37 @@ describe('FulfillmentService summary', () => {
     ).getSummary();
 
     expect(summary.packedToday).toBe(1);
+  });
+
+  it('uses getWarehouse or UTC when repository omits summarizeWarehouse', () => {
+    const orders = [
+      makeOrder({
+        id: 'FO-FB1',
+        status: 'packed',
+        packedAt: LOCAL_MIDNIGHT - 1,
+      }),
+    ];
+    const minimalRepo: OrderRepository = {
+      findAll: () => orders,
+      findById: (id) => orders.find((o) => o.id === id),
+      save: (order) => order,
+    };
+    const utcSummary = new FulfillmentService(minimalRepo, {
+      now: () => NOW,
+    }).getSummary();
+    expect(utcSummary.packedToday).toBe(1);
+
+    const nyRepo: OrderRepository = {
+      ...minimalRepo,
+      getWarehouse: () => ({
+        id: 'WH-04',
+        name: 'North DC',
+        timeZone: NEW_YORK,
+      }),
+    };
+    const nySummary = new FulfillmentService(nyRepo, {
+      now: () => NOW,
+    }).getSummary();
+    expect(nySummary.packedToday).toBe(0);
   });
 });

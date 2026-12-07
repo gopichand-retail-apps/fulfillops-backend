@@ -324,8 +324,18 @@ describe('SQLite durable warehouse storage (FUL-01, FUL-02)', () => {
           eval: true,
           workerData: { dbFile, repoPath, shared, key, requestId },
         });
-        worker.once('message', resolvePromise);
+        let outcome: WorkerOutcome | undefined;
+        worker.once('message', (payload: WorkerOutcome) => {
+          outcome = payload;
+        });
         worker.once('error', rejectPromise);
+        worker.once('exit', (code) => {
+          if (outcome !== undefined) {
+            resolvePromise(outcome);
+            return;
+          }
+          rejectPromise(new Error(`Worker exited (${code}) without outcome.`));
+        });
       });
 
     const outcomes = await Promise.all([

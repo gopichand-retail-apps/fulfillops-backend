@@ -46,7 +46,10 @@ describe('SQLite warehouse workflow and error transitions', () => {
     expect(secondSeed.ordersCreated).toBe(0);
     expect(secondSeed.ordersExisting).toBe(10);
 
-    const repo = new SqliteOrderRepository(dbFile);
+    let workflowNowMs = Date.now();
+    const repo = new SqliteOrderRepository(dbFile, {
+      now: () => workflowNowMs,
+    });
     try {
       expect(repo.listActiveProfiles()).toHaveLength(6);
       expect(repo.findActiveProfile('wh09-picker')?.warehouseId).toBe('WH-09');
@@ -78,6 +81,9 @@ describe('SQLite warehouse workflow and error transitions', () => {
         'FO-48291',
       );
 
+      workflowNowMs = Date.parse(
+        repo.findById('FO-48214', 'WH-04')!.package!.packedAt,
+      );
       let order = repo.executeAction({
         orderId: 'FO-48291',
         warehouseId: 'WH-04',
@@ -159,7 +165,7 @@ describe('SQLite warehouse workflow and error transitions', () => {
       }).order;
       expect(order.status).toBe('returned');
 
-      const summary = repo.summarizeWarehouse('WH-04', Date.now(), 'UTC');
+      const summary = repo.summarizeWarehouse('WH-04', workflowNowMs, 'UTC');
       expect(summary.packedToday).toBeGreaterThanOrEqual(2);
       expect(repo.findAll({})).toHaveLength(8);
     } finally {

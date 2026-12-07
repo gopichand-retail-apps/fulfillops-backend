@@ -183,3 +183,33 @@ export function planOrderTransition(
       return planReturn(order, action, nowIso);
   }
 }
+
+export function applyTransitionPlanToOrder(input: {
+  order: FulfillmentOrder;
+  actionName: FulfillmentAction;
+  plan: ActionTransitionPlan;
+  eventAt: string;
+  actorRole: DemoRole;
+}): void {
+  const { order, actionName, plan, eventAt, actorRole } = input;
+  order.status = plan.nextStatus;
+  order.version += 1;
+  if (plan.pickedDelta) {
+    const item = order.items.find(
+      (candidate) => candidate.sku === plan.pickedDelta?.sku,
+    );
+    if (item) {
+      item.pickedQuantity += plan.pickedDelta.quantity;
+    }
+  }
+  if (plan.allocation) order.allocation = plan.allocation;
+  if (plan.package) order.package = plan.package;
+  if (plan.shipment) order.shipment = plan.shipment;
+  if (plan.returnInfo) order.returnInfo = plan.returnInfo;
+  order.events.unshift({
+    event: `fulfillment.${actionName}`,
+    label: plan.message,
+    at: eventAt,
+    actorRole,
+  });
+}
