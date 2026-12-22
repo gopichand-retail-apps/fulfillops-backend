@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InMemoryOrderRepository } from './data/order.repository';
@@ -337,7 +338,7 @@ describe('FulfillmentService', () => {
     }
   });
 
-  it('filters orders and exposes summary and return records', () => {
+  it('filters orders and exposes summary and return records scoped by membership', () => {
     const allOrders = fulfillment.listOrders({});
     expect(allOrders.length).toBeGreaterThan(0);
     expect(fulfillment.listOrders({ status: 'all', limit: 50 })).toHaveLength(
@@ -353,5 +354,21 @@ describe('FulfillmentService', () => {
     expect(fulfillment.getSummary().openOrders).toBeGreaterThan(0);
     expect(fulfillment.getReturns()[0].orderNumber).toBe('FO-48186');
     expect(() => fulfillment.getOrder('FO-00000')).toThrow();
+
+    const actor = {
+      memberId: 'picker',
+      warehouseId: 'WH-04',
+      role: 'picker' as const,
+    };
+    expect(fulfillment.listOrders({}, actor).length).toBe(allOrders.length);
+    expect(() =>
+      fulfillment.listOrders({ warehouseId: 'WH-09' }, actor),
+    ).toThrow(NotFoundException);
+    expect(() =>
+      fulfillment.listOrders(
+        {},
+        { memberId: 'removed', warehouseId: 'WH-04', role: 'picker' },
+      ),
+    ).toThrow(NotFoundException);
   });
 });

@@ -1,4 +1,5 @@
 import { NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { InMemoryOrderRepository } from '../fulfillment/data/order.repository';
 import {
   DEMO_SESSION_COOKIE,
   MAX_DEMO_SESSIONS,
@@ -17,25 +18,74 @@ describe('DemoSessionService', () => {
     jest.restoreAllMocks();
   });
 
-  it('lists role profiles without exposing credentials', () => {
+  it('lists role profiles across both warehouses without exposing credentials', () => {
     expect(service.listProfiles()).toEqual([
-      { id: 'picker', role: 'picker' },
-      { id: 'packer', role: 'packer' },
-      { id: 'warehouse_manager', role: 'warehouse_manager' },
+      {
+        id: 'picker',
+        role: 'picker',
+        warehouseId: 'WH-04',
+        warehouseName: 'North DC',
+        timeZone: 'UTC',
+      },
+      {
+        id: 'packer',
+        role: 'packer',
+        warehouseId: 'WH-04',
+        warehouseName: 'North DC',
+        timeZone: 'UTC',
+      },
+      {
+        id: 'warehouse_manager',
+        role: 'warehouse_manager',
+        warehouseId: 'WH-04',
+        warehouseName: 'North DC',
+        timeZone: 'UTC',
+      },
+      {
+        id: 'wh09-picker',
+        role: 'picker',
+        warehouseId: 'WH-09',
+        warehouseName: 'South DC',
+        timeZone: 'America/New_York',
+      },
+      {
+        id: 'wh09-packer',
+        role: 'packer',
+        warehouseId: 'WH-09',
+        warehouseName: 'South DC',
+        timeZone: 'America/New_York',
+      },
+      {
+        id: 'wh09-warehouse_manager',
+        role: 'warehouse_manager',
+        warehouseId: 'WH-09',
+        warehouseName: 'South DC',
+        timeZone: 'America/New_York',
+      },
     ]);
   });
 
-  it('stores only a token hash and resolves its server-owned role', () => {
+  it('stores only a token hash and resolves its server-owned role and warehouse', () => {
     const session = service.createSession('warehouse_manager');
 
     expect(session.token).toMatch(/^[a-f0-9]{64}$/);
     expect(session.profile).toEqual({
       id: 'warehouse_manager',
       role: 'warehouse_manager',
+      warehouseId: 'WH-04',
+      warehouseName: 'North DC',
+      timeZone: 'UTC',
     });
     expect(
       service.roleForSession(`${DEMO_SESSION_COOKIE}=${session.token}`),
     ).toBe('warehouse_manager');
+    expect(
+      service.sessionForRequest(`${DEMO_SESSION_COOKIE}=${session.token}`),
+    ).toEqual({
+      memberId: 'warehouse_manager',
+      warehouseId: 'WH-04',
+      role: 'warehouse_manager',
+    });
     expect(() =>
       service.roleForSession(`${DEMO_SESSION_COOKIE}=${'a'.repeat(64)}`),
     ).toThrow(UnauthorizedException);
@@ -108,5 +158,17 @@ describe('DemoSessionService', () => {
     process.env.NODE_ENV = 'production';
     expect(() => service.listProfiles()).toThrow(NotFoundException);
     expect(() => service.createSession('picker')).toThrow(NotFoundException);
+  });
+
+  it('reads active profiles from a supplied OrderRepository', () => {
+    const repo = new InMemoryOrderRepository();
+    repo.revokeMembership('picker', 'WH-04');
+    const repoService = new DemoSessionService(repo);
+    expect(repoService.listProfiles()).toHaveLength(5);
+    expect(() => repoService.createSession('picker')).toThrow(
+      UnauthorizedException,
+    );
+    const south = repoService.createSession('wh09-picker');
+    expect(south.profile.warehouseId).toBe('WH-09');
   });
 });

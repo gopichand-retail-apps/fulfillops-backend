@@ -1,8 +1,7 @@
-import { IsIn } from 'class-validator';
-import { DEMO_ROLES } from '../../fulfillment/domain/order';
-import type { DemoRole } from '../../fulfillment/domain/order';
+import { IsString, Matches } from 'class-validator';
 
 export class CreateDemoSessionDto {
-  @IsIn(DEMO_ROLES)
-  profileId!: DemoRole;
+  @IsString()
+  @Matches(/^[A-Za-z0-9._-]{1,64}$/)
+  profileId!: string;
 }
